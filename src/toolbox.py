@@ -29,6 +29,15 @@ def read_csv(file_path):
             data.append([int(value) for value in row])
     return data
 
+def read_csv_float(file_path):
+    data = []
+    with open(file_path, newline='') as file:
+        reader = csv.reader(file)  # タブ区切りの場合、delimiter='\t'を使用
+        for row in reader:
+            data.append([float(value) for value in row])
+    return data
+
+
 def plot_learning_curve(file_path, loss_values):
     # 学習曲線をプロット
     plt.figure(figsize=(10, 6))
@@ -166,32 +175,6 @@ def mse_loss_pyg(pred, target, batch):
     
     return torch.stack(graph_errors).mean(), graph_errors
 
-def CalB(A, NodeData, ElementData):
-    TotalElementNumber = ElementData.shape[0]
-    Bx = np.zeros(TotalElementNumber)
-    By = np.zeros(TotalElementNumber)
-
-    for ele in range(TotalElementNumber):
-        Material = ElementData[ele, 0]
-        e = ElementData[ele, 1:4].astype(int)  # 節点番号（intにキャスト）
-
-        c = np.zeros(3)
-        d = np.zeros(3)
-
-        for i in range(3):
-            j = (i + 1) % 3
-            k = (i + 2) % 3
-            c[i] = NodeData[e[j], 1] - NodeData[e[k], 1]  # y座標
-            d[i] = NodeData[e[k], 0] - NodeData[e[j], 0]  # x座標
-
-        delta = 0.5 * (c[0]*d[1] - c[1]*d[0])  # 三角形の面積
-
-        for i in range(3):
-            Bx[ele] += 0.5 * (d[i] * A[e[i]]) / delta
-            By[ele] -= 0.5 * (c[i] * A[e[i]]) / delta
-
-    return Bx, By
-
 def CalB_v2(A, NodeData, ElementData):
     e = ElementData[:, 1:4].astype(int)   # (nElem, 3)
     x = NodeData[e, 0]  # (nElem, 3)
@@ -327,3 +310,133 @@ def plot_pyg_graph(data, pos_list, node_values, vmin, vmax, save_path="graph.png
     plt.colorbar(plt.cm.ScalarMappable(cmap=plt.cm.jet, norm=plt.Normalize(vmin=vmin, vmax=vmax)))
     plt.savefig(save_path, dpi=300)
     plt.close()
+
+def cal_gravity(NodeData, ElementData):
+    node_indices = ElementData[:, 1:4].astype(int)
+
+    # 各要素のノード座標を取得 (num_elements, 3, 2)
+    coords = NodeData[node_indices]
+
+    # 平均を取って重心座標を求める
+    gravity = coords.mean(axis=1)  # (num_elements, 2)
+
+    Gx, Gy = gravity[:, 0], gravity[:, 1]
+    return Gx, Gy
+
+def precompute_G0(Gx, Gy, mask, gaussian_centers, dtype=np.float64):
+    """
+    Gx, Gy            : (Ne,)
+    mask              : (Ne,) bool（True=設計領域）
+    gaussian_centers  : (M,2)  [mu_x, mu_y]
+    gaussian_sigma    : (M,)   [sigma_j]
+    戻り値:
+      G0  : (Ne_mask, M)
+      den : (Ne_mask,)  行和（0割防止付き）
+    """
+    Gx_m = Gx[mask].astype(dtype)[:, None]     # (Ne_mask,1)
+    Gy_m = Gy[mask].astype(dtype)[:, None]     # (Ne_mask,1)
+    mu_x = gaussian_centers[:, 0].astype(dtype)[None, :]  # (1,M)
+    mu_y = gaussian_centers[:, 1].astype(dtype)[None, :]  # (1,M)
+    sig  = gaussian_centers[:, 2].astype(dtype)[None, :]  # (1,M)
+
+    dx2  = (Gx_m - mu_x)**2
+    dy2  = (Gy_m - mu_y)**2
+    sig2 = sig**2
+
+    # あなたの Cal_G と同じ正規化（1/(2πσ)）
+    G0 = (1.0/(2.0*np.pi*sig)) * np.exp(-(dx2 + dy2)/(2.0*sig2))   # (Ne_mask, M)
+
+    den = G0.sum(axis=1)
+    den[den == 0.0] = 1.0  # 0割防止
+    return G0, den
+
+def write_material_vtk(filename: str,
+                       nodes: np.ndarray,
+                       elements: np.ndarray,
+                       material_map: dict | None = None):
+    """
+    nodes: shape (N,2) or (N,3) の float 配列（[x,y,(z)]）
+    elements: shape (M,4) の int 配列（[material_id, n1, n2, n3]）※節点番号は0始まり
+    material_map: { 元の材料ID:int -> 出力スカラー:int } の辞書
+                  例: {airNumber:0, ironNumber:1, magnetNumber:2}
+                  未指定/辞書にないIDは 3 を出力
+
+    出力は VTK Legacy (ASCII) UNSTRUCTURED_GRID（全セル=三角形, CELL_TYPE=5）。
+    """
+    # ---- 入力の正規化 ----
+    nodes = np.asarray(nodes)
+    if nodes.ndim != 2 or nodes.shape[1] not in (2, 3):
+        raise ValueError("nodes は shape (N,2) または (N,3) である必要があります。")
+    if nodes.shape[1] == 2:
+        # z=0 を付与
+        nodes = np.c_[nodes, np.zeros((nodes.shape[0],), dtype=nodes.dtype)]
+
+    elements = np.asarray(elements, dtype=np.int64)
+    if elements.ndim != 2 or elements.shape[1] != 4:
+        raise ValueError("elements は shape (M,4)（[mat, n1, n2, n3]）である必要があります。")
+
+    n_nodes = nodes.shape[0]
+    n_cells = elements.shape[0]
+
+    # ---- CELLS セクション用（各行: 3 n1 n2 n3）----
+    # 総整数数 = M * (3+1) = 4*M
+    # 先頭列はすべて"3"（三角形の頂点数）
+    cells_block = np.column_stack([
+        np.full((n_cells,), 3, dtype=np.int64),
+        elements[:, 1:4]
+    ])
+
+    # ---- CELL_TYPES（全て VTK_TRIANGLE=5）----
+    cell_types = np.full((n_cells, 1), 5, dtype=np.int32)
+
+    # ---- CELL_DATA（材料スカラーを書き出し）----
+    # 既定値 3（その他）
+    scalars = np.full((n_cells,), 3, dtype=np.int32)
+    if material_map:
+        # 登録された ID は対応スカラーに置換
+        for src_id, out_val in material_map.items():
+            mask = (elements[:, 0] == src_id)
+            if np.any(mask):
+                scalars[mask] = int(out_val)
+
+    # ---- 書き出し ----
+    with open(filename, "w", encoding="ascii") as f:
+        f.write("# vtk DataFile Version 2.0\n")
+        f.write("Title Data\n")
+        f.write("ASCII\n")
+        f.write("DATASET UNSTRUCTURED_GRID\n")
+
+        # POINTS
+        f.write(f"POINTS {n_nodes} float\n")
+        # 高速に3列を書き出し
+        np.savetxt(f, nodes, fmt="%.16g %.16g %.16g")
+
+        # CELLS
+        f.write(f"CELLS {n_cells} {n_cells * 4}\n")
+        np.savetxt(f, cells_block, fmt="%d %d %d %d")
+
+        # CELL_TYPES
+        f.write(f"CELL_TYPES {n_cells}\n")
+        np.savetxt(f, cell_types, fmt="%d")
+
+        # CELL_DATA + SCALARS
+        f.write(f"CELL_DATA {n_cells}\n")
+        f.write("SCALARS Magnetic_Flux_Density int\n")
+        f.write("LOOKUP_TABLE default\n")
+        np.savetxt(f, scalars.reshape(-1, 1), fmt="%d")
+
+def get_onehot(material_list_with_nodei):
+    unique = set(material_list_with_nodei)
+    if unique == {0}:
+        return [1,0,0,0,0]
+    elif unique == {1}:
+        return [0,1,0,0,0]
+    elif unique == {2}:
+        return [0,0,1,0,0]
+    elif unique == {0,1}:
+        return [0,0,0,1,0]
+    elif unique == {1,2}:
+        return [0,0,0,0,1]
+    else:
+        print("未知の材料番号です")
+        exit(1)
