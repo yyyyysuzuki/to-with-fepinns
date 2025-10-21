@@ -75,6 +75,14 @@ def plot_predictions(true_labels, predicted_values, file_path):
     plt.savefig(file_path)
     plt.close()  # プロットを閉じる
 
+def write_list_to_csv(lst, filename, header=None):
+    with open(filename, "w", newline='') as f:
+        writer = csv.writer(f)
+        if header:
+            writer.writerow([header])  # ヘッダ行（1列）
+        for v in lst:
+            writer.writerow([v])  # 各要素を1行ずつ書く
+
 def write_two_lists_to_csv(list1, list2, filename, header):
     if len(list1) != len(list2):
         raise ValueError("リストの長さが一致していません")
@@ -440,3 +448,38 @@ def get_onehot(material_list_with_nodei):
     else:
         print("未知の材料番号です")
         exit(1)
+
+def cal_delta(NodeData: np.ndarray, ElementData: np.ndarray):
+    """
+    NodeData: shape = (N_nodes, 2) or (N_nodes, >=2)
+        各ノードの [x, y] 座標
+    ElementData: shape = (N_elements, 4)
+        各行は [Material, n1, n2, n3]
+    return:
+        delta: shape = (N_elements,)
+        各要素（三角形）の面積
+    """
+
+    # ノードインデックスを抽出（Material列を除く）
+    elems = ElementData[:, 1:4].astype(int)  # (E, 3)
+
+    # 各要素のノード座標を取得
+    coords = NodeData[elems, :2]  # (E, 3, 2) = 各要素の3点の(x, y)
+
+    # ノードを a, b, c としたとき:
+    a = coords[:, 0, :]  # (E, 2)
+    b = coords[:, 1, :]  # (E, 2)
+    c = coords[:, 2, :]  # (E, 2)
+
+    # ベクトルAB, AC
+    ab = b - a
+    ac = c - a
+
+    # 外積のz成分の絶対値の1/2が面積
+    delta = 0.5 * np.abs(ab[:, 0] * ac[:, 1] - ab[:, 1] * ac[:, 0])
+
+    # 面積ゼロまたは負の要素をチェック
+    if np.any(delta <= 0):
+        raise ValueError("要素面積がゼロまたは負の値です。")
+
+    return delta
