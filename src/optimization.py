@@ -180,6 +180,7 @@ class GeneticAlgorithm():
         indnum_local = self.indnum
         list_data    = []
         list_s       = []
+        print(f"gen : {gen}    -----------------------")
         for i in range(len(g)):
             print(i)
             id            = 'gen_' + str(gen) + 'ind_' + str(i + indnum_local)
@@ -189,7 +190,7 @@ class GeneticAlgorithm():
             self.indnum += 1
             tb.write_list_to_csv(g[i].gene(), f"../results/w_{id}.csv", header=None)
         "推論------------------------------------------"
-        eval_loader = DataLoader(list_data,batch_size=64,shuffle = False)
+        eval_loader = DataLoader(list_data,batch_size=32,shuffle = False)
         OutList    = []
         OutListMSE = []
         IdList     = []

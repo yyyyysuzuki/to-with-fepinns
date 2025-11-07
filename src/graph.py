@@ -21,21 +21,16 @@ def graph(id, g, node_np, element_np, graph, index, mask, gmat, den):
     senders         = graph['senders']
     pos_list        = node_np
     list_iron       = []
-    exit(1)
     "ノードへの材料番号割り当て操作----------------"
-    for i in range(node_np.shape[0]):
-            material_list = []
-            for j in range(len(index[i])):
-                material_list.append(material[index[i][j]])
-
-            material_onehot = tb.get_onehot(material_list) 
-            if material_onehot == [1, 0, 0, 0, 0]:
-                list_iron.append(i)
-
-            node[i].append(material_onehot)
-            node[i] = tb.flatten_list(node[i])
+    node_onehot5, class_id, list_iron = build_node_onehot5_from_ragged(
+        index_list=index,                 # ← いまのラグ配列
+        material_elem=material,           # ← 要素ごとの基底材料ID (0/1/2)
+        one_based=False                   # ← 1始まりなら True に
+    )
+    nodes_base = np.asarray(node,dtype=np.float32)[:, 0, :]  
+    x_np = np.hstack([nodes_base, node_onehot5.astype(np.float32)]) 
     "torchのtensorに変換する操作------------------"
-    x          = torch.tensor(node, dtype=torch.float)
+    x   = torch.from_numpy(x_np)
     y          = torch.empty(x.shape[0],1)                      #ダミー真値
     edge_index = torch.tensor([senders,receivers],dtype=torch.long)
     pos        = torch.tensor(pos_list,dtype=torch.float)
@@ -56,5 +51,69 @@ def graph(id, g, node_np, element_np, graph, index, mask, gmat, den):
     delta_target = delta[mask_core].sum()
 
     return data,delta_target
+
+def build_node_onehot5_from_ragged(index_list, material_elem, one_based=False):
+    """
+    index_list: 長さNのリスト。index_list[i] はノードiが属する要素IDのリスト（可変長）。
+    material_elem: (E,) 各要素の『基底材料ID』(0=鉄,1=空気,2=ｺｲﾙ)
+    one_based: index_listの要素IDが1始まりなら True（内部で0始まりに補正）
+
+    返り値:
+      node_onehot5: (N, 5) int8（あなたの5クラスone-hot）
+      class_id:     (N,)   int8（クラスID: 0..4）
+      list_iron:    list   （{鉄}のみのノードのインデックス）
+    """
+    IRON, AIR, COIL = cfg.ID_IRON, cfg.ID_AIR, cfg.ID_COIL
+    CLASS_LEN = 5
+
+    N = len(index_list)
+
+    # --- 1) ラグ配列を連結して rows, cols を作る ---
+    lengths = np.fromiter((len(lst) for lst in index_list), count=N, dtype=np.int64)
+    if lengths.sum() == 0:
+        # 全ノードが空（要素に一切属さない）→全ノードが不正ケース
+        print("全ノードが要素に属していません（indexが全て空）。")
+        raise SystemExit(1)
+
+    rows = np.repeat(np.arange(N, dtype=np.int64), lengths)        # 連結後のノード側インデックス
+    cols = np.concatenate(index_list).astype(np.int64, copy=False) # 連結した要素ID
+
+    if one_based:
+        cols -= 1  # 1始まり → 0始まり
+    if (cols < 0).any() or (cols >= len(material_elem)).any():
+        bad = cols[(cols < 0) | (cols >= len(material_elem))][:10]
+        print("要素IDが範囲外です（例）:", bad.tolist())
+        raise SystemExit(1)
+
+    # --- 2) ノード×基底材料(3種) presence を集約 ---
+    base_ids = material_elem[cols].astype(np.int64)       # rows/cols と対応する基底材料ID（0/1/2）
+    node_base_presence = np.zeros((N, 3), dtype=np.int8)  # (N,3) 0/1
+    # 出現した (node i, material k) に 1 を立てる（重複ヒットしても最大で1）
+    np.maximum.at(node_base_presence, (rows, base_ids), 1)
+
+    # --- 3) 3bit エンコード → 5クラスへ写像 ---
+    b_iron = node_base_presence[:, 0]
+    b_air  = node_base_presence[:, 1]
+    b_coil = node_base_presence[:, 2]
+    code3  = (b_iron << 0) + (b_air << 1) + (b_coil << 2)
+    # 許可: 1:{鉄}→0, 2:{空気}→1, 4:{ｺｲﾙ}→2, 3:{鉄+空気}→3, 6:{空気+ｺｲﾙ}→4
+    lut = np.full(8, -1, dtype=np.int8)
+    lut[1] = 0; lut[2] = 1; lut[4] = 2; lut[3] = 3; lut[6] = 4
+    class_id = lut[code3]  # (N,)
+
+    # 想定外を検出：{鉄+ｺｲﾙ}=5, {鉄+空気+ｺｲﾙ}=7, 何も無し=0
+    bad_mask = (class_id < 0)
+    if np.any(bad_mask):
+        bad_codes = np.unique(code3[bad_mask])
+        print("未知/非対応の材料組合せコード:", bad_codes.tolist(),
+              "  (許可: 1:{鉄},2:{空気},4:{ｺｲﾙ},3:{鉄+空気},6:{空気+ｺｲﾙ})")
+        raise SystemExit(1)
+
+    # --- 4) 5クラスone-hot と 鉄オンリーのインデックス ---
+    node_onehot5 = np.zeros((N, CLASS_LEN), dtype=np.int8)
+    node_onehot5[np.arange(N), class_id.astype(np.int64)] = 1
+    list_iron = np.flatnonzero(class_id == 0).tolist()
+
+    return node_onehot5, class_id, list_iron
 
 
