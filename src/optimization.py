@@ -52,7 +52,8 @@ class GeneticAlgorithm():
         self.element         = None
         self.graph           = None
         self.index           = None
-        self.mask            = None
+        self.mask_coil       = None
+        self.mcoil           = None
         self.gaussian_matrix = None
         self.den             = None
         self.list_id         = []
@@ -296,10 +297,11 @@ class GeneticAlgorithm():
         gx, gy               = tb.cal_gravity(self.node, self.element)
         m1                   = (gx >  0)   & (gx <  cfg.P5X) & (gy >  cfg.P8Y) & (gy <  cfg.P6Y)
         m2                   = (gx >  cfg.P7X)& (gx <  cfg.P4X) & (gy >  cfg.P7Y) & (gy <  cfg.P8Y)
+        self.mask_coil       = (gx >  cfg.P10X) & (gx < cfg.P12X) & (gy > cfg.P10Y) & (gy < cfg.P12Y)
         self.mask            =  m1 | m2  
         gaussian_centers     = np.asarray(tb.read_csv_float(PTH_GAUSSIAN))
         self.gaussian_matrix, self.den = tb.precompute_G0(gx, gy, self.mask, gaussian_centers, dtype=np.float32)
-        data_sample,_        = gh.graph(ID_SHEILD, gene_ex01.gene(), self.node, self.element, self.graph, self.index, self.mask, self.gaussian_matrix, self.den)
+        data_sample,_        = gh.graph(ID_SHEILD, gene_ex01.gene(), self.node, self.element, self.graph, self.index, self.mask, self.mask_coil,self.gaussian_matrix, self.den)
         "パラメータロード----------------------------------"
         device               = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         print(f"device : {device}")
