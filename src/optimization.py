@@ -33,7 +33,7 @@ from multiscale_operator.operators.gnn_perceiver import GraphPeceiverOperator
 np.set_printoptions(precision=8, floatmode='maxprec')
 
 "再現性設定-----------------"
-SEED = 42
+SEED = 126
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
@@ -185,7 +185,7 @@ class GeneticAlgorithm():
         for i in range(len(g)):
             print(i)
             id            = 'gen_' + str(gen) + 'ind_' + str(i + indnum_local)
-            data,s        = gh.graph(id, g[i].gene(), self.node, self.element, self.graph, self.index, self.mask, self.gaussian_matrix, self.den)
+            data,s        = gh.graph(id, g[i].gene(), self.node, self.element, self.graph, self.index, self.mask, self.mask_coil, self.gaussian_matrix, self.den)
             list_data.append(data)
             list_s.append(s)
             self.indnum += 1

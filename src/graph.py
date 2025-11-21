@@ -74,7 +74,7 @@ def build_node_onehot5_from_ragged(index_list, material_elem, one_based=False):
     lut[1]       = 0; lut[2] = 1; lut[4] = 2; lut[3] = 3; lut[6] = 4
     class_id     = lut[code3]
     node_onehot5 = np.zeros((N, CLASS_LEN), dtype = np.int8)
-    node_onehot5[np.arrange(N), class_id.astype(np.int64)] = 1
+    node_onehot5[np.arange(N), class_id.astype(np.int64)] = 1
     list_iron    = np.flatnonzero(class_id == 0).tolist()
 
     return node_onehot5, class_id, list_iron
